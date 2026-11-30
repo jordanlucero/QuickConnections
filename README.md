@@ -1,12 +1,12 @@
-QuickConnections is a sample app that utilizes the Foundation Models framework in iOS 26 aligned releases. Give the model a word and it will spit a handful of synonyms, related concepts, and anything else it sees fit.
+QuickConnections is a sample app that utilizes the Foundation Models framework in iOS 27 aligned releases. Give the model a word and it will spit a handful of synonyms, related concepts, and anything else it sees fit.
 
-QuickConnections is an Xcode 26 project that targets iOS and iPadOS, with “Designed for iPad” support for macOS Tahoe and visionOS 26. Running QuickConnections in a simulator requires macOS Tahoe.  
+QuickConnections targets iOS, iPadOS, macOS, and visionOS 27.
   
   ![Screenshot](https://github.com/user-attachments/assets/9e6500f9-2496-46c9-a80d-b6dc9c3dd0c3)
 
   
 ## **Claude Code usage**  
-The majority of the code in the project has been generated with Claude Code, using Claude 4 Sonnet,  Claude 4 Opus, and Claude 4.5 Opus. The app does not have network access.  
+The majority of the code in the project has been generated with Claude Code, using Claude Sonnet (4, 5.5) and  Claude Opus (4, 4.5, 5.5). QuickConnections is appropriately sandboxed and does not have network access.  
   
 ## **Troubleshooting**  
 * QuickConnections does not use delta responses due to the relative simplicity of the prompt that is passed to the Foundation Model. Instead, a transcript runs the prompt from 3-10 times (default of 5) and includes any words that haven’t been seen yet.  

@@ -25,27 +25,21 @@ Currently no test targets are configured. To add tests, create a new test target
 
 ## Architecture
 
-The app follows a standard SwiftUI + MVVM architecture with Apple's Foundation Models integration:
+The app is a SwiftUI `TabView` with two modes that share the on-device Foundation Model:
 
-- **QuickConnectionsApp.swift**: Main app entry point that sets up the SwiftData ModelContainer for persistent storage
-- **ContentView.swift**: Primary UI view containing:
-  - Text input field with two-word validation
-  - Generate button that triggers AI word generation
-  - Scrollable grid of generated words in rounded rectangles
-  - Progress indicators and empty states
-- **GenerationViewModel.swift**: ObservableObject view model that:
-  - Manages the LanguageModelSession with Foundation Models
-  - Handles model availability checking
-  - Generates related words using on-device AI (up to 10 generations)
-  - Animates word appearance with staggered timing
-  - Handles errors including context window exceeded and unsupported languages
-  - Automatically recovers from context window errors by creating new sessions
-- **Item.swift**: SwiftData model for storing timestamps of generation events
-- **test.swift**: Contains a Swift Playground for testing LanguageModel capabilities
+- **QuickConnectionsApp.swift**: App entry point.
+- **ContentView.swift**: Root `TabView` (Connections and Chat tabs, each in a `NavigationStack`). Owns both view models and both settings stores so state survives tab switches, and refreshes model availability when the scene becomes active.
+- **QuickConnectionsView.swift** / **GenerationViewModel.swift**: Two-word input that generates a grid of related words using guided generation (`@Generable RelatedWords`) over several rounds.
+- **ChatView.swift** / **ChatViewModel.swift**: Single in-memory conversation with streamed responses, stop, and New Chat.
+- **InputBar.swift**: Shared Messages-style input bar (text field in a Liquid Glass capsule with a capsule action/Stop button) used by both modes.
+- **ModelSettings.swift**: `ModelSettings` (instructions, temperature, sampling mode/seed, max response tokens, guardrails, reasoning level) and `ModelSettingsStore`, persisted per mode as JSON in `UserDefaults`.
+- **SettingsView.swift**: Per-mode settings sheet; Connections adds the generation count (`@AppStorage("generationCount")`).
+- **ModelMessages.swift**: User-facing text for availability and `LanguageModelError` cases.
 
-The app uses:
-- SwiftUI for the user interface
-- FoundationModels framework for on-device AI generation
-- SwiftData for data persistence
-- Swift 5.0 with upcoming feature flags enabled
-- Targets iOS 26.0+ (beta)
+Conventions:
+- `@Observable` view models, async/await (no Combine); default actor isolation is `MainActor`.
+- Settings and About live in the system `ToolbarOverflowMenu`; input bars use `safeAreaBar(edge: .bottom)` so iPhone Duo can place bars vertically.
+- Changing instructions or guardrails rebuilds the session but carries over `transcript.history`. On `contextSizeExceeded`, the transcript is trimmed to the instructions plus the last exchange, and the request is retried once.
+- Targets iOS 27.0, Swift 6.
+- SwiftUI only: don't import UIKit or AppKit.
+- Also runs on macOS and visionOS. Platform differences are inline `#if os(...)` blocks, and the iOS/iPadOS layout must stay unchanged. On macOS the App owns the settings stores and shows them in a `Settings` scene (`MacSettingsView`). About is the system About panel, which shows `Credits.html` (`InfoView` is iOS/visionOS only), and New Chat is a File menu command (⇧⌘N) driven by the `ChatViewModel` that `ContentView` publishes as a focused scene value. The Mac window keeps its toolbar (window controls, sidebar toggle, New Chat) but uses `toolbar(removing: .title)` and `toolbarBackgroundVisibility(.hidden, for: .windowToolbar)` so items float as Liquid Glass with no bar or title. Only visionOS shows navigation titles. On visionOS, Liquid Glass styles become `.borderedProminent` and `glassBackgroundEffect`.

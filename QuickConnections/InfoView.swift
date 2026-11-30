@@ -7,6 +7,8 @@
 
 import SwiftUI
 
+#if !os(macOS)
+// macOS uses the standard About panel (with Credits.html) instead of this sheet.
 struct InfoView: View {
     @Environment(\.dismiss) private var dismiss
     
@@ -21,7 +23,7 @@ struct InfoView: View {
                     .fontWeight(.bold)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 
-                Text("QuickConnections uses the Foundation Models framework to generate related words to a given word. Find synonyms, related concepts, and get a feel of how the on-device LLM makes connctions between concepts!")
+                Text("QuickConnections uses the Foundation Models framework to generate related words to a given word. Find synonyms, related concepts, and get a feel of how the on-device LLM makes connections between concepts! Switch to the Chat tab to have a conversation with the model, and use Settings in either mode to adjust how it responds.")
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
@@ -33,7 +35,11 @@ struct InfoView: View {
                     } label: {
                         Image(systemName: "checkmark")
                     }
+                    #if os(visionOS)
+                    .buttonStyle(.borderedProminent)
+                    #else
                     .buttonStyle(.glassProminent)
+                    #endif
                 }
             }
         }
@@ -43,3 +49,4 @@ struct InfoView: View {
 #Preview {
     InfoView()
 }
+#endif

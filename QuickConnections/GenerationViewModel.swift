@@ -6,283 +6,158 @@
 //
 
 import SwiftUI
-import Combine
-import Foundation
 import FoundationModels
 
-@MainActor
-class GenerationViewModel: ObservableObject {
-    @Published var generatedWords: [String] = []
-    @Published var isGenerating = false
-    @Published var modelAvailable = false
-    @Published var errorMessage: String?
-    @Published var showingError = false
-    @Published var hasGeneratedContent = false
-    
-    private var model = SystemLanguageModel.default
+/// The structured output for one round of QuickConnections generation.
+@Generable
+struct RelatedWords {
+    @Guide(description: "Single words related to the input. Hyphenated compound words are allowed.", .maximumCount(25))
+    var words: [String]
+}
+
+@Observable
+final class GenerationViewModel {
+    private(set) var generatedWords: [String] = []
+    private(set) var isGenerating = false
+    private(set) var availability = SystemLanguageModel.default.availability
+    var errorMessage: String?
+
     private var session: LanguageModelSession?
-    private var currentInput: String = ""
-    private var generationCount = 0
-    
-    init() {
-        checkModelAvailability()
+    private var sessionConfiguration: SessionConfiguration?
+    private var prewarmedSession: LanguageModelSession?
+    private var prewarmedConfiguration: SessionConfiguration?
+    private var currentInput = ""
+    private var generationTask: Task<Void, Never>?
+
+    private static let promptPrefix = "Generate related words for:"
+
+    var isModelAvailable: Bool { availability == .available }
+
+    func refreshAvailability() {
+        availability = SystemLanguageModel.default.availability
     }
-    
-    func checkModelAvailability() {
-        switch model.availability {
-        case .available:
-            modelAvailable = true
-            setupSession()
-        default:
-            modelAvailable = false
+
+    /// Prepares a session for the next input. Call when the person starts typing,
+    /// which usually leaves more than a second before they submit.
+    func prewarm(settings: ModelSettings) {
+        guard isModelAvailable, !isGenerating else { return }
+        let session = LanguageModelSession(settings: settings)
+        session.prewarm(promptPrefix: Prompt(Self.promptPrefix))
+        prewarmedSession = session
+        prewarmedConfiguration = settings.sessionConfiguration
+    }
+
+    func generate(for input: String, settings: ModelSettings, rounds: Int) {
+        generationTask?.cancel()
+        generationTask = Task {
+            await runGeneration(for: input, settings: settings, rounds: rounds)
         }
     }
-    
-    private func setupSession() {
-        session = LanguageModelSession(instructions: instructions)
+
+    func stop() {
+        generationTask?.cancel()
     }
-    
-    func generateRelatedWords(for input: String) async {
-        guard !input.isEmpty else { return }
-        
-        // Clear any existing errors
-        clearError()
-        
-        // Reset if it's a new input
-        if input != currentInput {
-            currentInput = input
-            generationCount = 0
-            generatedWords = []
-            setupSession() // Reset session for new input
-        }
-        
-        isGenerating = true
-        
-        await performGeneration(isFirstGeneration: true)
-        
-        // Get the user's preferred generation count from UserDefaults
-        let maxGenerations = UserDefaults.standard.generationCount
-        
-        // Automatically generate more words up to (maxGenerations - 1) additional times
-        for i in 1..<maxGenerations {
-            // Check if the user has changed the input
-            if currentInput != input {
-                break
-            }
-            
-            // Small delay between generations
-            try? await Task.sleep(nanoseconds: UInt64(500_000_000)) // 500ms
-            
-            await performGeneration(isFirstGeneration: false)
-            generationCount = i
-        }
-        
-        isGenerating = false
-        hasGeneratedContent = !generatedWords.isEmpty
-    }
-    
-    private func performGeneration(isFirstGeneration: Bool) async {
-        guard let session = session else { return }
-        
-        do {
-            let prompt: String
-            if isFirstGeneration {
-                prompt = "Generate related words for: \(currentInput)"
-            } else {
-                prompt = "Generate more related words for: \(currentInput)"
-            }
-            
-            // Debug logging - Input
-            print("\n=== Generation \(generationCount + 1) ===")
-            print("Input prompt: \(prompt)")
-            
-            // Create generation options with higher temperature for more creative responses
-            let options = GenerationOptions(
-                sampling: nil,
-                temperature: 1.5
-            )
-            
-            let response = try await session.respond(to: prompt, options: options)
-            
-            // Parse the response - extract content from the response description
-            let responseText = String(describing: response)
-            
-            // Debug logging - Raw output
-            print("Raw response: \(responseText)")
-            
-            // Extract the quoted content from the response
-            var extractedContent = ""
-            if let contentRange = responseText.range(of: "content: \"") {
-                let startIndex = contentRange.upperBound
-                if let endRange = responseText[startIndex...].range(of: "\"") {
-                    extractedContent = String(responseText[startIndex..<endRange.lowerBound])
-                }
-            } else {
-                // Fallback to using the whole response if parsing fails
-                extractedContent = responseText
-            }
-            
-            // Debug logging - Extracted content
-            print("Extracted content: \(extractedContent)")
-            print("=== End Generation \(generationCount + 1) ===")
-            
-            // Parse the extracted content into individual words
-            // Handle both comma-separated and space-separated formats
-            let separatedWords: [String]
-            if extractedContent.contains(",") {
-                // If commas are present, split by comma
-                separatedWords = extractedContent.split(separator: ",")
-                    .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            } else {
-                // Otherwise, split by spaces
-                separatedWords = extractedContent.split(separator: " ")
-                    .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            }
-            
-            let words = separatedWords
-                .filter { word in
-                    // Check: not empty, max 100 chars, not duplicate (case-insensitive)
-                    !word.isEmpty 
-                    && word.count <= 100
-                    && !generatedWords.contains { 
-                        $0.lowercased() == word.lowercased() 
-                    }
-                }
-            
-            // Animate the appearance of words
-            for (index, word) in words.enumerated() {
-                try await Task.sleep(nanoseconds: UInt64(50_000_000)) // 50ms delay
-                await MainActor.run {
-                    withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) {
-                        self.generatedWords.append(word)
-                    }
-                }
-            }
-        } catch {
-            // Check for specific error types
-            let errorDescription = String(describing: error)
-            
-            if errorDescription.contains("exceededContextWindowSize") {
-                // Handle context window exceeded
-                print("The context window was exceeded. Please try again.")
-                handleContextWindowExceeded()
-            } else if errorDescription.contains("unsupportedLanguageOrLocale") {
-                // Handle unsupported language
-                print("Unsupported language or locale")
-                await MainActor.run {
-                    self.errorMessage = "The language in your input is not currently supported by the Foundation Model."
-                    self.showingError = true
-                }
-            } else {
-                // Handle other errors
-                print("Error generating words: \(error)")
-                await MainActor.run {
-                    self.errorMessage = "This usually happens due to something trigerring the safety guardrails. Check the console for any erratic behavior, or try again with less generation turns."
-                    self.showingError = true
-                }
-            }
-        }
-    }
-    
+
     func clearWords() {
+        stop()
         withAnimation {
             generatedWords = []
-            hasGeneratedContent = false
         }
+        currentInput = ""
+        session = nil
     }
-    
-    func clearError() {
+
+    private func runGeneration(for rawInput: String, settings: ModelSettings, rounds: Int) async {
+        let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty, isModelAvailable else { return }
+
         errorMessage = nil
-        showingError = false
-    }
-    
-    private func handleContextWindowExceeded() {
-        // According to WWDC, we should create a new session with relevant transcript entries
-        guard let oldSession = session else { return }
 
-        // Get the transcript from the current session
-        // Note: Transcript is now directly a Sequence (no longer has .entries property)
-        let transcript = oldSession.transcript
-        let entries = Array(transcript)
-
-        // Create a condensed transcript with the first entry (instructions) and last successful response
-        var condensedEntries: [Transcript.Entry] = []
-
-        // Keep the instructions (first entry)
-        if let firstEntry = entries.first {
-            condensedEntries.append(firstEntry)
+        // A new input starts over with a fresh session and an empty grid.
+        if input.caseInsensitiveCompare(currentInput) != .orderedSame {
+            currentInput = input
+            withAnimation { generatedWords = [] }
+            // currentSession(for:) rebuilds the prewarmed session if settings changed since.
+            session = prewarmedSession
+            sessionConfiguration = prewarmedConfiguration
+            prewarmedSession = nil
+            prewarmedConfiguration = nil
         }
+        let session = currentSession(for: settings)
 
-        // Keep the last successful response if available
-        if entries.count > 1,
-           let lastEntry = entries.last {
-            condensedEntries.append(lastEntry)
-        }
+        isGenerating = true
+        defer { isGenerating = false }
 
-        // For now, just create a fresh session since the transcript API might not be available yet
-        setupSession()
-        print("Created fresh session after context window exceeded")
-    }
-    
-    private var instructions: String {
-        """
-        You are a helpful assistant that generates related words to a word or phrase provided to you.
-        When given a word, generate as many related synonyms or associated words as you can.
-        Return only the words, separated by commas with no spaces after commas. DO NOT INCLUDE INTRODUCTIONS OR ANY SUPERFLUOUS TEXT. ONLY INCLUDE WORDS SEPARATED BY COMMAS.
-        Important: Each word should be a single word without spaces or punctuation (compound words with hyphens are acceptable).
-        """
-    }
-    
-    func checkLanguageSupport(for locale: Locale = .current) -> Bool {
-        // Since supportsLanguage might not be available yet, return true for now (Claude may be making this up)
-        // The model will throw an unsupportedLanguageOrLocale error if needed
-        return true
-    }
-    
-    func getSession() -> LanguageModelSession? {
-        return session
-    }
-    
-    // Prewarm the model when user starts typing
-    func prewarmModel() async {
-        guard modelAvailable, session != nil else { 
-            print("=== Prewarm Request ===")
-            print("Cannot prewarm: Model not available or session not initialized")
-            print("Model available: \(modelAvailable), Session exists: \(session != nil)")
-            return 
+        var hasRecoveredFromFullContext = false
+        var round = 0
+        while round < rounds, !Task.isCancelled {
+            let prompt = generatedWords.isEmpty
+                ? "\(Self.promptPrefix) \(input)"
+                : "Generate more words related to \(input) that you haven't listed yet."
+
+            do {
+                let response = try await session.respond(
+                    to: prompt,
+                    generating: RelatedWords.self,
+                    options: settings.generationOptions,
+                    contextOptions: settings.contextOptions(includeSchemaInPrompt: true)
+                )
+                await appendAnimated(response.content.words)
+                round += 1
+            } catch LanguageModelError.contextSizeExceeded(_) where !hasRecoveredFromFullContext {
+                // Keep the instructions and the latest exchange, then retry this round.
+                hasRecoveredFromFullContext = true
+                trimTranscript(of: session)
+            } catch is CancellationError {
+                break
+            } catch {
+                // Words from earlier rounds are still useful, so only report the error when nothing was generated.
+                if generatedWords.isEmpty {
+                    errorMessage = ModelMessages.description(for: error)
+                }
+                break
+            }
         }
-        
-        print("\n=== Prewarm Request ===")
-        print("Starting model prewarm at \(Date())")
-        
-        // The session might have a prewarm method or we can send a minimal request
-        // to "wake up" the model and prepare it for the actual generation
-        
-        // Log session state
-        print("Session state: \(session != nil ? "Active" : "Nil")")
-        print("Session is responding: \(session?.isResponding ?? false)")
-        
-        // Since we don't have access to a specific prewarm method (I don't know if this is true),
-        // we could send a minimal request to warm up the model
-        // This is commented out to avoid unnecessary processing
-        /*
-        do {
-            print("Attempting minimal generation for prewarm...")
-            let options = GenerationOptions(
-                sampling: .greedy,
-                temperature: 0.1,
-                maximumResponseTokens: 1
-            )
-            let startTime = Date()
-            _ = try await session?.respond(to: ".", options: options)
-            let duration = Date().timeIntervalSince(startTime)
-            print("Prewarm generation completed in \(duration) seconds")
-        } catch {
-            print("Prewarm generation failed: \(error)")
+    }
+
+    /// Returns the current session, recreating it when the instructions or guardrails changed while keeping the conversation so far.
+    private func currentSession(for settings: ModelSettings) -> LanguageModelSession {
+        let configuration = settings.sessionConfiguration
+        if let session, configuration == sessionConfiguration {
+            return session
         }
-        */
-        
-        print("Prewarm logging completed")
-        print("=== End Prewarm ===\n")
+        let newSession = LanguageModelSession(settings: settings)
+        if let session, !session.transcript.history.isEmpty {
+            newSession.transcript.history = session.transcript.history
+        }
+        session = newSession
+        sessionConfiguration = configuration
+        return newSession
+    }
+
+    private func trimTranscript(of session: LanguageModelSession) {
+        let entries = Array(session.transcript)
+        var kept: [Transcript.Entry] = []
+        if let first = entries.first, case .instructions = first {
+            kept.append(first)
+        }
+        kept.append(contentsOf: entries.dropFirst(kept.count).suffix(2))
+        session.transcript = Transcript(entries: kept)
+    }
+
+    /// Adds new, non-duplicate words to the grid one at a time.
+    private func appendAnimated(_ words: [String]) async {
+        for word in words {
+            let word = word.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            guard !word.isEmpty,
+                  word.count <= 100,
+                  !generatedWords.contains(where: { $0.caseInsensitiveCompare(word) == .orderedSame })
+            else { continue }
+
+            try? await Task.sleep(for: .milliseconds(50))
+            withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) {
+                generatedWords.append(word)
+            }
+        }
     }
 }
